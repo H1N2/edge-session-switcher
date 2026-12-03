@@ -11,5 +11,14 @@
     "service_worker": "background.js",
     "type": "module"
   },
-  "permissions": []
+  "permissions": [
+    "cookies",
+    "storage",
+    "scripting",
+    "tabs"
+  ],
+  "host_permissions": [
+    "http://*/*",
+    "https://*/*"
+  ]
 }
