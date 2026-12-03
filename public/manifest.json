@@ -1,0 +1,15 @@
+{
+  "manifest_version": 3,
+  "name": "Session Switcher",
+  "version": "0.1.0",
+  "description": "按域名保存与一键切换多账号会话的 Edge 浏览器扩展",
+  "action": {
+    "default_title": "Session Switcher",
+    "default_popup": "popup.html"
+  },
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "permissions": []
+}
