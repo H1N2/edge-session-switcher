@@ -81,6 +81,7 @@ export function evaluateTabAccess(tab: TabLike | undefined): TabAccessState {
   return {
     allowed: true,
     tabId: tab.id,
+    url: tab.url,
     scope,
   };
 }

@@ -206,4 +206,140 @@ describe('background message handler end-to-end seam', () => {
       expect((coldState.data as PopupInitState).accounts).toEqual([]);
     }
   });
+
+  it('reproduces Gemini multi-login bug: switching between /u/0/app and /u/1/app must navigate to target account URL', async () => {
+    const local = createMemoryStorage();
+    const session = createMemoryStorage();
+    const vaultStore = createVaultStore({
+      local: local.area,
+      session: session.area,
+      iterations: 10_000,
+    });
+
+    // Both Gemini accounts share the same Google multi-login cookie jar
+    let liveCookies: chrome.cookies.Cookie[] = [
+      {
+        name: '__Secure-1PSID',
+        value: 'SHARED_GOOGLE_MULTILOGIN_SID',
+        domain: '.google.com',
+        hostOnly: false,
+        path: '/',
+        secure: true,
+        httpOnly: true,
+        sameSite: 'unspecified',
+        session: false,
+        expirationDate: 1999999999,
+        storeId: '0',
+      },
+    ];
+    let currentTab: TabLike = {
+      id: 11,
+      url: 'https://gemini.google.com/u/0/app',
+      incognito: false,
+    };
+    const navigateSpy = vi.fn(async (_tabId: number, url: string) => {
+      currentTab = { ...currentTab, url };
+    });
+    const reloadSpy = vi.fn(async () => undefined);
+
+    const sessionService = createSessionService({
+      cookies: {
+        getAll: async () => [...liveCookies],
+        remove: async (details) => {
+          liveCookies = liveCookies.filter((c) => c.name !== details.name);
+          return details;
+        },
+        set: async (details) => {
+          const added: chrome.cookies.Cookie = {
+            name: details.name ?? '',
+            value: details.value ?? '',
+            domain: details.domain ?? 'google.com',
+            hostOnly: !details.domain,
+            path: details.path ?? '/',
+            secure: Boolean(details.secure),
+            httpOnly: Boolean(details.httpOnly),
+            sameSite: details.sameSite ?? 'unspecified',
+            session: typeof details.expirationDate !== 'number',
+            expirationDate: details.expirationDate,
+            storeId: details.storeId ?? '0',
+          };
+          liveCookies.push(added);
+          return added;
+        },
+      },
+      readWebStorage: async () => ({ localStorage: {}, sessionStorage: {} }),
+      writeWebStorage: async () => undefined,
+      reloadTab: reloadSpy,
+      navigateTab: navigateSpy,
+    });
+
+    const handler = createMessageHandler({
+      vaultStore,
+      sessionService,
+      getActiveTab: async () => currentTab,
+    });
+
+    await handler.handle({ type: 'SETUP_MASTER_PASSWORD', password: 'pass-1234' });
+
+    // Save Account 0 at /u/0/app
+    const save0 = await handler.handle({
+      type: 'SAVE_CURRENT_SESSION',
+      label: 'Gemini 账号 0',
+      group: '工作',
+    });
+    expect(save0.ok).toBe(true);
+
+    // User switches in Google UI to /u/1/app and saves Account 1
+    currentTab = {
+      id: 11,
+      url: 'https://gemini.google.com/u/1/app',
+      incognito: false,
+    };
+    const save1 = await handler.handle({
+      type: 'SAVE_CURRENT_SESSION',
+      label: 'Gemini 账号 1',
+      group: '生活',
+    });
+    expect(save1.ok).toBe(true);
+    const accounts = (save1 as { ok: true; data: PopupInitState }).data.accounts;
+    const acc0 = accounts.find((a) => a.label === 'Gemini 账号 0')!;
+    const acc1 = accounts.find((a) => a.label === 'Gemini 账号 1')!;
+
+    // Snapshot records distinct account URLs
+    expect(acc0.capturedUrl).toBe('https://gemini.google.com/u/0/app');
+    expect(acc1.capturedUrl).toBe('https://gemini.google.com/u/1/app');
+
+    // Switch from /u/1/app -> Account 0 must navigate tab to /u/0/app
+    const sw0 = await handler.handle({
+      type: 'SWITCH_ACCOUNT',
+      accountId: acc0.id,
+    });
+    expect(sw0.ok).toBe(true);
+    expect(navigateSpy).toHaveBeenCalledWith(
+      11,
+      'https://gemini.google.com/u/0/app',
+    );
+    expect(currentTab.url).toBe('https://gemini.google.com/u/0/app');
+
+    // Switch back from /u/0/app -> Account 1 must navigate tab to /u/1/app
+    const sw1 = await handler.handle({
+      type: 'SWITCH_ACCOUNT',
+      accountId: acc1.id,
+    });
+    expect(sw1.ok).toBe(true);
+    expect(navigateSpy).toHaveBeenCalledWith(
+      11,
+      'https://gemini.google.com/u/1/app',
+    );
+    expect(currentTab.url).toBe('https://gemini.google.com/u/1/app');
+
+    // Clear current local session wipes live cookies without altering saved snapshots
+    const clearRes = await handler.handle({ type: 'CLEAR_CURRENT_SESSION' });
+    expect(clearRes.ok).toBe(true);
+    expect(liveCookies).toHaveLength(0);
+    expect(reloadSpy).toHaveBeenCalledWith(11);
+    const clearState = (clearRes as { ok: true; data: PopupInitState }).data;
+    expect(clearState.activeAccountId).toBeNull();
+    expect(clearState.accounts).toHaveLength(2);
+  });
 });

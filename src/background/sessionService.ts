@@ -1,4 +1,4 @@
-import { cookieMatchesRootDomain } from '../shared/domain';
+import { cookieMatchesRootDomain, getSiteScope } from '../shared/domain';
 import type {
   CookieSnapshot,
   SessionPayload,
@@ -23,6 +23,7 @@ export interface SessionServiceDeps {
   readWebStorage: (tabId: number) => Promise<WebStorageBundle>;
   writeWebStorage: (tabId: number, storage: WebStorageBundle) => Promise<void>;
   reloadTab: (tabId: number) => Promise<void>;
+  navigateTab: (tabId: number, url: string) => Promise<void>;
   now?: () => number;
 }
 
@@ -78,6 +79,21 @@ export function normalizeCookieForSet(
   return details;
 }
 
+export function resolveNavigationTarget(
+  capturedUrl: string | undefined,
+  scope: SiteScope,
+  currentUrl?: string,
+): string | null {
+  if (!capturedUrl || capturedUrl === currentUrl) {
+    return null;
+  }
+  const targetScope = getSiteScope(capturedUrl);
+  if (!targetScope || targetScope.rootDomain !== scope.rootDomain) {
+    return null;
+  }
+  return capturedUrl;
+}
+
 function toCookieSnapshot(cookie: chrome.cookies.Cookie): CookieSnapshot {
   const snapshot: CookieSnapshot = {
     name: cookie.name,
@@ -102,7 +118,8 @@ function toCookieSnapshot(cookie: chrome.cookies.Cookie): CookieSnapshot {
 
 function cookieDedupKey(cookie: chrome.cookies.Cookie): string {
   const partition = cookie.partitionKey?.topLevelSite ?? '';
-  return `${cookie.storeId}|${cookie.domain}|${cookie.path}|${cookie.name}|${partition}`;
+  const crossSite = cookie.partitionKey?.hasCrossSiteAncestor ? '1' : '0';
+  return `${cookie.storeId}|${cookie.domain}|${cookie.path}|${cookie.name}|${partition}|${crossSite}`;
 }
 
 async function defaultReadWebStorage(tabId: number): Promise<WebStorageBundle> {
@@ -168,19 +185,35 @@ async function defaultReloadTab(tabId: number): Promise<void> {
   await chrome.tabs.reload(tabId);
 }
 
+async function defaultNavigateTab(tabId: number, url: string): Promise<void> {
+  await chrome.tabs.update(tabId, { url });
+}
+
 export function createSessionService(deps?: Partial<SessionServiceDeps>) {
   const cookiesApi = deps?.cookies ?? chrome.cookies;
   const readWebStorage = deps?.readWebStorage ?? defaultReadWebStorage;
   const writeWebStorage = deps?.writeWebStorage ?? defaultWriteWebStorage;
   const reloadTab = deps?.reloadTab ?? defaultReloadTab;
+  const navigateTab = deps?.navigateTab ?? defaultNavigateTab;
   const now = deps?.now ?? (() => Date.now());
+
+  async function safeGetAllCookies(
+    details: chrome.cookies.GetAllDetails,
+  ): Promise<chrome.cookies.Cookie[]> {
+    // Include CHIPS partitioned cookies (Edge/Chromium 119+) with graceful fallback.
+    try {
+      return await cookiesApi.getAll({ ...details, partitionKey: {} });
+    } catch {
+      return cookiesApi.getAll(details);
+    }
+  }
 
   async function collectDomainCookies(
     scope: SiteScope,
   ): Promise<chrome.cookies.Cookie[]> {
     const [byDomain, byUrl] = await Promise.all([
-      cookiesApi.getAll({ domain: scope.rootDomain }),
-      cookiesApi.getAll({ url: scope.origin }),
+      safeGetAllCookies({ domain: scope.rootDomain }),
+      safeGetAllCookies({ url: scope.origin }),
     ]);
 
     const seen = new Map<string, chrome.cookies.Cookie>();
@@ -192,31 +225,9 @@ export function createSessionService(deps?: Partial<SessionServiceDeps>) {
     return Array.from(seen.values());
   }
 
-  async function captureSession(
-    tabId: number,
-    scope: SiteScope,
-  ): Promise<SessionPayload> {
-    const [domainCookies, storage] = await Promise.all([
-      collectDomainCookies(scope),
-      readWebStorage(tabId),
-    ]);
-
-    return {
-      cookies: domainCookies.map(toCookieSnapshot),
-      localStorage: storage.localStorage,
-      sessionStorage: storage.sessionStorage,
-      capturedOrigin: scope.origin,
-      capturedAt: now(),
-    };
-  }
-
-  async function applySessionAndReload(
-    tabId: number,
-    scope: SiteScope,
-    session: SessionPayload,
-  ): Promise<Omit<SwitchResult, 'accountId'>> {
-    // 1. Remove current cookies for this root domain.
+  async function removeDomainCookies(scope: SiteScope): Promise<number> {
     const existingCookies = await collectDomainCookies(scope);
+    let removed = 0;
     for (const cookie of existingCookies) {
       const removeDetails: chrome.cookies.CookieDetails = {
         url: buildCookieUrl(cookie),
@@ -228,10 +239,52 @@ export function createSessionService(deps?: Partial<SessionServiceDeps>) {
       }
       try {
         await cookiesApi.remove(removeDetails);
+        removed += 1;
       } catch {
         // Continue clearing remaining cookies.
       }
     }
+    return removed;
+  }
+
+  async function captureSession(
+    tabId: number,
+    scope: SiteScope,
+    currentUrl?: string,
+  ): Promise<SessionPayload> {
+    const [domainCookies, storage] = await Promise.all([
+      collectDomainCookies(scope),
+      readWebStorage(tabId),
+    ]);
+
+    return {
+      cookies: domainCookies.map(toCookieSnapshot),
+      localStorage: storage.localStorage,
+      sessionStorage: storage.sessionStorage,
+      capturedOrigin: scope.origin,
+      capturedUrl: currentUrl ?? scope.origin,
+      capturedAt: now(),
+    };
+  }
+
+  async function clearCurrentSession(
+    tabId: number,
+    scope: SiteScope,
+  ): Promise<{ clearedCookies: number }> {
+    const clearedCookies = await removeDomainCookies(scope);
+    await writeWebStorage(tabId, { localStorage: {}, sessionStorage: {} });
+    await reloadTab(tabId);
+    return { clearedCookies };
+  }
+
+  async function applySessionAndReload(
+    tabId: number,
+    scope: SiteScope,
+    session: SessionPayload,
+    currentUrl?: string,
+  ): Promise<Omit<SwitchResult, 'accountId'>> {
+    // 1. Remove current cookies (including partitioned CHIPS cookies) for this root domain.
+    await removeDomainCookies(scope);
 
     // 2. Restore snapshot cookies with MV3 constraint normalization.
     let restoredCookies = 0;
@@ -255,19 +308,33 @@ export function createSessionService(deps?: Partial<SessionServiceDeps>) {
       sessionStorage: session.sessionStorage,
     });
 
-    // 4. Reload tab immediately so the site boots with the new session.
-    await reloadTab(tabId);
+    // 4. Navigate to target snapshot URL when account path differs (e.g. Google /u/0 vs /u/1); else reload.
+    const targetUrl = resolveNavigationTarget(
+      session.capturedUrl,
+      scope,
+      currentUrl,
+    );
+    if (targetUrl) {
+      await navigateTab(tabId, targetUrl);
+    } else {
+      await reloadTab(tabId);
+    }
 
-    return {
+    const result: Omit<SwitchResult, 'accountId'> = {
       restoredCookies,
       failedCookies,
       restoredLocalStorage: Object.keys(session.localStorage).length,
       restoredSessionStorage: Object.keys(session.sessionStorage).length,
     };
+    if (targetUrl) {
+      result.navigatedUrl = targetUrl;
+    }
+    return result;
   }
 
   return {
     captureSession,
+    clearCurrentSession,
     applySessionAndReload,
   };
 }

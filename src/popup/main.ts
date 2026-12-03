@@ -32,6 +32,7 @@ interface UiState {
   editGroup: string;
   confirmDeleteId: string | null;
   confirmReset: boolean;
+  confirmClearSession: boolean;
 }
 
 const ui: UiState = {
@@ -48,6 +49,7 @@ const ui: UiState = {
   editGroup: '',
   confirmDeleteId: null,
   confirmReset: false,
+  confirmClearSession: false,
 };
 
 const rootEl = document.querySelector<HTMLElement>('#app');
@@ -93,6 +95,19 @@ function formatTime(timestamp: number): string {
   const date = new Date(timestamp);
   const pad = (n: number) => String(n).padStart(2, '0');
   return `${date.getMonth() + 1}/${date.getDate()} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+function formatCapturedPath(capturedUrl: string | undefined): string {
+  if (!capturedUrl) {
+    return '未记录路径（建议点“更新快照”）';
+  }
+  try {
+    const parsed = new URL(capturedUrl);
+    const path = `${parsed.pathname}${parsed.search}`;
+    return path.length > 42 ? `${path.slice(0, 42)}…` : path;
+  } catch {
+    return capturedUrl;
+  }
 }
 
 function setNotice(kind: BannerNotice['kind'], text: string): void {
@@ -577,7 +592,11 @@ function renderAccountCard(
 
   info.appendChild(titleRow);
   info.appendChild(
-    el('span', 'account-meta', `快照更新：${formatTime(account.updatedAt)}`),
+    el(
+      'span',
+      'account-meta',
+      `快照更新：${formatTime(account.updatedAt)} · ${formatCapturedPath(account.capturedUrl)}`,
+    ),
   );
 
   const switchBtn = el(
@@ -601,9 +620,12 @@ function renderAccountCard(
       const r = res.data.switchResult;
       const suffix =
         r.failedCookies > 0 ? `（另有 ${r.failedCookies} 项受限 Cookie 跳过）` : '';
+      const navHint = r.navigatedUrl
+        ? `并跳转至 ${formatCapturedPath(r.navigatedUrl)}`
+        : '并刷新页面';
       setNotice(
         'success',
-        `已切换至「${account.label}」并刷新页面：Cookie ${r.restoredCookies} / LS ${r.restoredLocalStorage} / SS ${r.restoredSessionStorage}${suffix}`,
+        `已切换至「${account.label}」${navHint}：Cookie ${r.restoredCookies} / LS ${r.restoredLocalStorage} / SS ${r.restoredSessionStorage}${suffix}`,
       );
     });
   });
@@ -698,7 +720,7 @@ function renderUnlockedSiteView(state: PopupInitState): HTMLElement {
   const container = el('div', 'field');
   container.style.gap = '10px';
 
-  // Toolbar: save button + hint
+  // Toolbar: save button + clear local session button
   const toolbar = el('div', 'toolbar');
   toolbar.appendChild(
     el(
@@ -707,6 +729,16 @@ function renderUnlockedSiteView(state: PopupInitState): HTMLElement {
       `当前域名共 ${state.accounts.length} 个已保存账号`,
     ),
   );
+  const toolbarActions = el('div', 'btn-row');
+  const clearBtn = el('button', 'btn btn-sm', '清空本地会话');
+  clearBtn.type = 'button';
+  clearBtn.title = '不触发网站退出登录，仅清空本地登录态以便登录新账号';
+  clearBtn.disabled = ui.busy;
+  clearBtn.addEventListener('click', () => {
+    ui.confirmClearSession = !ui.confirmClearSession;
+    render();
+  });
+
   const toggleSaveBtn = el(
     'button',
     'btn btn-primary btn-sm',
@@ -718,8 +750,53 @@ function renderUnlockedSiteView(state: PopupInitState): HTMLElement {
     ui.showSaveForm = !ui.showSaveForm;
     render();
   });
-  toolbar.appendChild(toggleSaveBtn);
+  toolbarActions.append(clearBtn, toggleSaveBtn);
+  toolbar.appendChild(toolbarActions);
   container.appendChild(toolbar);
+
+  if (ui.confirmClearSession) {
+    const confirmBox = el('div', 'confirm-box');
+    confirmBox.appendChild(
+      el(
+        'p',
+        undefined,
+        '仅清空本机浏览器当前域名的登录态并刷新，不会触发网站服务端退出（已保存快照保持有效）。清空后可直接登录其他账号并保存。',
+      ),
+    );
+    const confirmRow = el('div', 'btn-row');
+    const yesBtn = el('button', 'btn btn-danger btn-sm', '确认清空并刷新');
+    yesBtn.type = 'button';
+    yesBtn.disabled = ui.busy;
+    yesBtn.addEventListener('click', () => {
+      void runAction('正在清空当前本地会话...', async () => {
+        const res = await sendRequest<PopupInitState>({
+          type: 'CLEAR_CURRENT_SESSION',
+        });
+        if (!res.ok) {
+          setNotice('error', res.error);
+          return;
+        }
+        ui.data = res.data;
+        ui.confirmClearSession = false;
+        setNotice(
+          'info',
+          '已清空当前域名本地会话并刷新页面，现在可安全登录其他账号再保存快照。',
+        );
+      });
+    });
+
+    const noBtn = el('button', 'btn btn-sm', '取消');
+    noBtn.type = 'button';
+    noBtn.disabled = ui.busy;
+    noBtn.addEventListener('click', () => {
+      ui.confirmClearSession = false;
+      render();
+    });
+
+    confirmRow.append(yesBtn, noBtn);
+    confirmBox.appendChild(confirmRow);
+    container.appendChild(confirmBox);
+  }
 
   if (ui.showSaveForm) {
     container.appendChild(renderSaveForm(state));

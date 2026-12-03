@@ -79,6 +79,7 @@ describe('domain scope and reverse boundaries', () => {
     ).toEqual({
       allowed: true,
       tabId: 3,
+      url: 'https://outlook.live.com/mail/0/',
       scope: {
         origin: 'https://outlook.live.com',
         hostname: 'outlook.live.com',

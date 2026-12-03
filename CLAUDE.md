@@ -31,3 +31,4 @@
 ## Claude 常犯的错误（只录经过验证的真实踩坑）
 - 仓库 `package.json` 启用 `"type": "module"`，配置文件（如 `vite.config.ts`）中禁止使用 `__dirname`，须使用 `fileURLToPath(new URL(..., import.meta.url))`（依据：ESM 运行时无 `__dirname`）。
 - Edge 本地调试必须加载构建产物目录 `dist/`，而非仓库根目录（依据：`public/manifest.json` 指向构建产出的 `background.js` 与 `popup.html`）。
+- 切换会话不可只做 `chrome.tabs.reload()`，必须保存并校验同根域 `capturedUrl` 后在路径不同时用 `chrome.tabs.update()` 跳转；采集/清理 Cookie 时须传 `partitionKey: {}`（含降级兜底）以覆盖 CHIPS 分片 Cookie（依据：2026-12-03 Gemini 多账号 `/u/0`↔`/u/1` 实测复盘，见 `intent/intent-20261203-gemini多账号切换修复.md`）。

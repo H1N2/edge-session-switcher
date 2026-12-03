@@ -39,7 +39,7 @@ export interface VaultStoreDeps {
 }
 
 function toSummary(record: AccountRecord): AccountSummary {
-  return {
+  const summary: AccountSummary = {
     id: record.id,
     rootDomain: record.rootDomain,
     origin: record.origin,
@@ -48,6 +48,10 @@ function toSummary(record: AccountRecord): AccountSummary {
     createdAt: record.createdAt,
     updatedAt: record.updatedAt,
   };
+  if (record.capturedUrl) {
+    summary.capturedUrl = record.capturedUrl;
+  }
+  return summary;
 }
 
 function normalizeLabel(label: string): string {
@@ -240,6 +244,7 @@ export function createVaultStore(deps?: Partial<VaultStoreDeps>) {
   async function saveAccount(params: {
     rootDomain: string;
     origin: string;
+    capturedUrl?: string;
     label: string;
     group: string;
     session: SessionPayload;
@@ -260,6 +265,10 @@ export function createVaultStore(deps?: Partial<VaultStoreDeps>) {
       updatedAt: timestamp,
       encryptedSession,
     };
+    const capturedUrl = params.capturedUrl ?? params.session.capturedUrl;
+    if (capturedUrl) {
+      record.capturedUrl = capturedUrl;
+    }
 
     const nextVault: VaultData = {
       ...vault,
@@ -293,6 +302,9 @@ export function createVaultStore(deps?: Partial<VaultStoreDeps>) {
       updatedAt: now(),
       encryptedSession,
     };
+    if (sessionPayload.capturedUrl) {
+      updated.capturedUrl = sessionPayload.capturedUrl;
+    }
 
     const accounts = [...vault.accounts];
     accounts[index] = updated;
@@ -377,6 +389,14 @@ export function createVaultStore(deps?: Partial<VaultStoreDeps>) {
     await writeActiveMap(activeMap);
   }
 
+  async function clearActiveAccount(rootDomain: string): Promise<void> {
+    const activeMap = await readActiveMap();
+    if (rootDomain in activeMap) {
+      delete activeMap[rootDomain];
+      await writeActiveMap(activeMap);
+    }
+  }
+
   return {
     getVaultStatus,
     setupMasterPassword,
@@ -390,6 +410,7 @@ export function createVaultStore(deps?: Partial<VaultStoreDeps>) {
     deleteAccount,
     getDecryptedSession,
     setActiveAccount,
+    clearActiveAccount,
   };
 }
 

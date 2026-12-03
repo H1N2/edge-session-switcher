@@ -95,14 +95,26 @@ export function createMessageHandler(deps: MessageHandlerDeps) {
           const snapshot = await sessionService.captureSession(
             tabState.tabId,
             tabState.scope,
+            tabState.url,
           );
           await vaultStore.saveAccount({
             rootDomain: tabState.scope.rootDomain,
             origin: tabState.scope.origin,
+            capturedUrl: tabState.url,
             label: request.label,
             group: request.group,
             session: snapshot,
           });
+          return { ok: true, data: await buildState() };
+        }
+
+        case 'CLEAR_CURRENT_SESSION': {
+          const tabState = await requireAllowedTab();
+          await sessionService.clearCurrentSession(
+            tabState.tabId,
+            tabState.scope,
+          );
+          await vaultStore.clearActiveAccount(tabState.scope.rootDomain);
           return { ok: true, data: await buildState() };
         }
 
@@ -115,6 +127,7 @@ export function createMessageHandler(deps: MessageHandlerDeps) {
           const snapshot = await sessionService.captureSession(
             tabState.tabId,
             tabState.scope,
+            tabState.url,
           );
           await vaultStore.updateAccountSnapshot(
             request.accountId,
@@ -150,6 +163,7 @@ export function createMessageHandler(deps: MessageHandlerDeps) {
             tabState.tabId,
             tabState.scope,
             session,
+            tabState.url,
           );
           await vaultStore.setActiveAccount(tabState.scope.rootDomain, account.id);
           const state = await buildState();

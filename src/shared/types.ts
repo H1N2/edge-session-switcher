@@ -37,6 +37,8 @@ export interface SessionPayload {
   localStorage: StorageMap;
   sessionStorage: StorageMap;
   capturedOrigin: string;
+  /** Full page URL when snapshot was captured (e.g. https://gemini.google.com/u/1/app) */
+  capturedUrl?: string;
   capturedAt: number;
 }
 
@@ -51,6 +53,7 @@ export interface AccountRecord {
   id: string;
   rootDomain: string;
   origin: string;
+  capturedUrl?: string;
   label: string;
   group: string;
   createdAt: number;
@@ -63,6 +66,7 @@ export interface AccountSummary {
   id: string;
   rootDomain: string;
   origin: string;
+  capturedUrl?: string;
   label: string;
   group: string;
   createdAt: number;
@@ -82,7 +86,7 @@ export interface VaultData {
 export type VaultStatus = 'uninitialized' | 'locked' | 'unlocked';
 
 export type TabAccessState =
-  | { allowed: true; tabId: number; scope: SiteScope }
+  | { allowed: true; tabId: number; url: string; scope: SiteScope }
   | { allowed: false; reason: 'no_active_tab' | 'incognito' | 'restricted_url'; message: string };
 
 export interface PopupInitState {
@@ -99,6 +103,7 @@ export interface SwitchResult {
   failedCookies: number;
   restoredLocalStorage: number;
   restoredSessionStorage: number;
+  navigatedUrl?: string;
 }
 
 export type BackgroundRequest =
@@ -108,6 +113,7 @@ export type BackgroundRequest =
   | { type: 'LOCK_VAULT' }
   | { type: 'RESET_VAULT' }
   | { type: 'SAVE_CURRENT_SESSION'; label: string; group: string }
+  | { type: 'CLEAR_CURRENT_SESSION' }
   | { type: 'UPDATE_ACCOUNT_SNAPSHOT'; accountId: string }
   | { type: 'UPDATE_ACCOUNT_META'; accountId: string; label: string; group: string }
   | { type: 'DELETE_ACCOUNT'; accountId: string }
